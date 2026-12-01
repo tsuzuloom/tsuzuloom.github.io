@@ -8,10 +8,18 @@ import { canPurchase, startPurchases, stopPurchases, storePremium, loadPlans, bu
 
 const SUPABASE_URL = "https://gtivdpvuisquzkdsolla.supabase.co";
 const SUPABASE_KEY = "sb_publishable_yys0XxZWiAMOIh1Pgx6lsg_cK1u5qso";
-const APP_VERSION = "0.19.0";
+const APP_VERSION = "0.19.1";
 // アップデート後に最初に開いたとき出すお知らせ。文言はオーナーに確認してから入れる。
 // { version:"x.y.z", title:"…", items:["…"] } 空なら何も出さない
-const WHATS_NEW = null;
+const WHATS_NEW = {
+  version:"0.19.1",
+  title:"より安心してお使いいただくために",
+  items:[
+    "アカウントと作品を守るしくみを見直し、セキュリティを強化しました。",
+    "パスワードは8文字以上になりました。過去に流出したことのあるパスワードは使えないようにしています。今のパスワードのままで、ログインできます。",
+    "ゴミ箱から作品を戻せないときに、理由が分かるようにしました。",
+  ],
+};
 const SEEN_KEY = "tl_seen_version";
 const db = createClient(SUPABASE_URL, SUPABASE_KEY);
 
@@ -32,6 +40,17 @@ const calcAge = (birth,target) => { if(!birth||!target) return null; const b=new
 const IMG_BUCKET = "character-images";
 // 無料プランの上限。アプリ内課金が使えるようになったら enabled を true にする
 const PLAN = { enabled:true, maxStories:10, maxImages:100 };
+// 作品数の上限は、サーバー側（supabase/story_limit.sql のトリガー）でも止めている。そこで止まったときのエラーかどうか
+const isStoryLimitError = (e) => !!e && (e.hint==="story_limit" || /story_limit/.test(e.message||""));
+// パスワードの決まり（Supabase の Auth 設定と合わせる）
+const PW_MIN = 8;
+const pwErrorText = (e) => {
+  if(!e) return "";
+  const m = e.message||"";
+  if(e.code==="weak_password" || /weak|pwned|leaked|easy to guess/i.test(m)) return `このパスワードは使えません。過去に流出したことがあるか、推測されやすいパスワードです。${PW_MIN}文字以上の、別のパスワードにしてください。`;
+  if(/at least|characters/i.test(m)) return `パスワードは${PW_MIN}文字以上にしてください。`;
+  return m;
+};
 // プレミアムを買えるようになるまでは、鍵つきの機能や「準備中」の表示を出さない（審査で未完成と見られないように）
 const SHOW_PREMIUM = true;
 const countImages = (d) => { let n=0; Object.values(d||{}).forEach(v=>{ if(Array.isArray(v)) v.forEach(x=>{ if(x&&typeof x==="object"&&typeof x.image==="string"&&x.image) n++; }); }); return n; };
@@ -724,13 +743,14 @@ const LoginScreen = ({ onDemo }) => {
       return;
     }
     if(!email||!password){ say("メールアドレスとパスワードを入力してください",true); return; }
+    if(mode==="signup"&&password.length<PW_MIN){ say(`パスワードは${PW_MIN}文字以上にしてください`,true); return; }
     setLoading(true); say("");
     if(mode==="login"){
       const { error } = await db.auth.signInWithPassword({email,password});
       if(error) say("ログインできませんでした。メールアドレスとパスワードをご確認ください。",true);
     } else {
       const { error } = await db.auth.signUp({email,password,options:{emailRedirectTo:RESET_REDIRECT}});
-      if(error) say(error.message,true);
+      if(error) say(pwErrorText(error),true);
       else say("アカウントを作成しました。そのままログインできます。",false);
     }
     setLoading(false);
@@ -749,7 +769,7 @@ const LoginScreen = ({ onDemo }) => {
         {mode==="forgot"&&<div style={{ fontSize:11.5,color:C.hint,lineHeight:1.9,marginBottom:14 }}>登録したメールアドレスを入れてください。再設定用のリンクをお送りします。</div>}
 
         <Inp label="メールアドレス" value={email} onChange={setEmail} type="email" placeholder="example@email.com"/>
-        {mode!=="forgot"&&<Inp label="パスワード" value={password} onChange={setPassword} type="password" placeholder="6文字以上"/>}
+        {mode!=="forgot"&&<Inp label="パスワード" value={password} onChange={setPassword} type="password" placeholder={`${PW_MIN}文字以上`}/>}
         {msg&&<div style={{ fontSize:12,color:isErr?C.danger:"#10B981",marginBottom:12,lineHeight:1.8 }}>{msg}</div>}
         <Btn variant="primary" full onClick={handle}>{btn}</Btn>
 
@@ -784,12 +804,12 @@ const NewPasswordScreen = ({ onDone }) => {
   const [msg,setMsg]=useState("");
   const [isErr,setIsErr]=useState(false);
   const submit=async()=>{
-    if(pw.length<6){ setMsg("パスワードは6文字以上にしてください"); setIsErr(true); return; }
+    if(pw.length<PW_MIN){ setMsg(`パスワードは${PW_MIN}文字以上にしてください`); setIsErr(true); return; }
     if(pw!==pw2){ setMsg("2つのパスワードが一致しません"); setIsErr(true); return; }
     setLoading(true); setMsg("");
     const { error } = await db.auth.updateUser({ password:pw });
     setLoading(false);
-    if(error){ setMsg("変更できませんでした。"+error.message); setIsErr(true); }
+    if(error){ setMsg("変更できませんでした。"+pwErrorText(error)); setIsErr(true); }
     else { setMsg("パスワードを変更しました。"); setIsErr(false); setTimeout(onDone,900); }
   };
   return (
@@ -797,7 +817,7 @@ const NewPasswordScreen = ({ onDone }) => {
       <div style={{ width:"100%",maxWidth:360,background:C.surface,borderRadius:18,padding:28,border:`0.5px solid ${C.border}` }}>
         <div style={{ fontFamily:C.display,fontSize:20,color:C.text,marginBottom:6 }}>新しいパスワード</div>
         <div style={{ fontSize:11.5,color:C.hint,lineHeight:1.9,marginBottom:18 }}>新しいパスワードを決めてください。変更するとそのままログインした状態になります。</div>
-        <Inp label="新しいパスワード" value={pw} onChange={setPw} type="password" placeholder="6文字以上"/>
+        <Inp label="新しいパスワード" value={pw} onChange={setPw} type="password" placeholder={`${PW_MIN}文字以上`}/>
         <Inp label="もう一度入力" value={pw2} onChange={setPw2} type="password" placeholder="確認のため"/>
         {msg&&<div style={{ fontSize:12,color:isErr?C.danger:"#10B981",marginBottom:12,lineHeight:1.8 }}>{msg}</div>}
         <Btn variant="primary" full onClick={submit}>{loading?"変更中...":"パスワードを変更する"}</Btn>
@@ -3002,6 +3022,7 @@ function TrashScreen({ onBack, userId, onRestored }) {
     setBusyId(it.id); setErr("");
     const { data, error } = await db.from("stories").update({ deleted_at:null }).eq("id",it.id).select("id,title,sort_order,updated_at,summary");
     setBusyId(null);
+    if(isStoryLimitError(error)){ setErr(`無料プランで保存できる作品は${PLAN.maxStories}作までなので、元に戻せませんでした。\n今ある作品をどれかゴミ箱に移すと、元に戻せるようになります（プレミアムプランなら作品数の上限はありません）。`); return; }
     if(error||!data||!data.length){ setErr("元に戻せませんでした。"+(error?"\n"+error.message:"")); return; }
     setItems(items.filter(x=>x.id!==it.id));
     onRestored&&onRestored(data[0]);
@@ -4613,6 +4634,7 @@ function App() {
     else { d=norm({}); d.storyTitle="新しい作品"; }
     const maxOrder=stories.reduce((m,s)=>Math.max(m,s.sort_order),-1);
     const { data:ins, error } = await db.from("stories").insert({user_id:session.user.id,title:d.storyTitle,data:d,sort_order:maxOrder+1,summary:mkSummary(d)}).select("id,title,sort_order,updated_at,summary").single();
+    if(isStoryLimitError(error)){ setLimitBox("stories"); return; }
     if(error||!ins){ setSyncNotice("作品を作れませんでした。時間をおいてもう一度お試しください。"+(error?"\n（"+error.message+"）":"")); return; }
     baseAtRef.current[ins.id]=ins.updated_at;
     setStories([...stories,{id:ins.id,title:ins.title,sort_order:ins.sort_order,updated_at:ins.updated_at,summary:ins.summary}]); setScreen("editor"); setOpenId(ins.id); setOpenData(d); setSection(null); setCharRoute(null);
@@ -4623,7 +4645,8 @@ function App() {
     if(!src) return;
     const d={...norm(src.data),storyTitle:`${src.title}のコピー`};
     const maxOrder=stories.reduce((m,s)=>Math.max(m,s.sort_order),-1);
-    const { data:ins } = await db.from("stories").insert({user_id:session.user.id,title:d.storyTitle,data:d,sort_order:maxOrder+1,summary:mkSummary(d)}).select("id,title,sort_order,updated_at,summary").single();
+    const { data:ins, error } = await db.from("stories").insert({user_id:session.user.id,title:d.storyTitle,data:d,sort_order:maxOrder+1,summary:mkSummary(d)}).select("id,title,sort_order,updated_at,summary").single();
+    if(isStoryLimitError(error)){ setLimitBox("stories"); return; }
     if(ins) setStories([...stories,{id:ins.id,title:ins.title,sort_order:ins.sort_order,updated_at:ins.updated_at,summary:ins.summary}]);
   };
   const deleteStory=async(id)=>{
